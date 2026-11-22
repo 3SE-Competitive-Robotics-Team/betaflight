@@ -37,3 +37,7 @@ serialPort_t *usbVcpOpen(void);
 struct serialPort_s;
 uint32_t usbVcpGetBaudRate(struct serialPort_s *instance);
 uint8_t usbVcpIsConnected(void);
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+uint32_t usbVcpConnectionId(void);
+void usbVcpTryWriteFrame(uint32_t connection, const uint8_t *data, unsigned length);
+#endif

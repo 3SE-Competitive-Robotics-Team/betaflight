@@ -26,6 +26,9 @@
 #ifdef USE_VCP
 
 #include "build/build_config.h"
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+#include "build/atomic.h"
+#endif
 
 #include "common/utils.h"
 
@@ -115,10 +118,18 @@ static uint8_t usbVcpRead(serialPort_t *instance)
 
     uint8_t buf[1];
 
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+    // Re-enumeration can clear the packet between the availability check and read.
+    ATOMIC_BLOCK(NVIC_BUILD_PRIORITY(6, 0)) {
+        return CDC_Receive_DATA(buf, 1) ? buf[0] : 0;
+    }
+    return 0;
+#else
     while (true) {
         if (CDC_Receive_DATA(buf, 1))
             return buf[0];
     }
+#endif
 }
 
 static void usbVcpWriteBuf(serialPort_t *instance, const void *data, int count)

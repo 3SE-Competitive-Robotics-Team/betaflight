@@ -35,6 +35,11 @@
 #include "drivers/system.h"
 
 #include "io/displayport_msp.h"
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+#include "drivers/serial_usb_vcp.h"
+#include "fc/runtime_config.h"
+#include "io/firefly_serial_protocol.h"
+#endif
 
 #include "msp/msp.h"
 
@@ -432,6 +437,21 @@ static mspPostProcessFnPtr mspSerialProcessReceivedCommand(mspPort_t *msp, mspPr
     };
 
     mspPostProcessFnPtr mspPostProcessFn = NULL;
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+    if (command.cmd == MSP2_FIREFLY_ENTER) {
+        const uint32_t connection = usbVcpConnectionId();
+        const bool accept = connection && msp->port->identifier == SERIAL_PORT_USB_VCP &&
+            msp->mspVersion == MSP_V2_NATIVE && !command.flags && !msp->dataSize && !ARMING_FLAG(ARMED);
+        reply.cmd = command.cmd;
+        reply.result = accept ? MSP_RESULT_ACK : MSP_RESULT_ERROR;
+        sbufSwitchToReader(&reply.buf, outBufHead);
+        // Reserve room for the entire empty MSPv2 reply before handing off TX.
+        if (serialTxBytesFree(msp->port) >= 9 && mspSerialEncode(msp, &reply, msp->mspVersion) && accept) {
+            fireflySerialStart(msp->port, connection, micros());
+        }
+        return NULL;
+    }
+#endif
     const mspResult_e status = mspProcessCommandFn(msp->descriptor, &command, &reply, &mspPostProcessFn);
 
     if (status != MSP_RESULT_NO_REPLY) {
@@ -532,6 +552,11 @@ void mspSerialProcess(mspEvaluateNonMspData_e evaluateNonMspData, mspProcessComm
             continue;
         }
 
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+        if (mspPort->port->identifier == SERIAL_PORT_USB_VCP && fireflySerialProcess(mspPort->port, micros())) {
+            continue;
+        }
+#endif
         // Abort pending request once per activity burst, not per byte.
         // Prevents multi-byte sequences (e.g. '#\r') from cancelling CLI entry.
         if (mspPort->portState == PORT_IDLE && serialRxBytesWaiting(mspPort->port)) {
@@ -545,7 +570,7 @@ void mspSerialProcess(mspEvaluateNonMspData_e evaluateNonMspData, mspProcessComm
             if (c == '$') {
                 mspPort->portState = PORT_MSP_PACKET;
                 mspPort->packetState = MSP_HEADER_START;
-            } else if ((evaluateNonMspData == MSP_EVALUATE_NON_MSP_DATA)
+            } else if (evaluateNonMspData == MSP_EVALUATE_NON_MSP_DATA
 #ifdef USE_MSP_DISPLAYPORT
                        // Don't evaluate non-MSP commands on VTX MSP port
                        && (mspPort->port->identifier != displayPortMspGetSerial())
@@ -653,6 +678,9 @@ int mspSerialPush(serialPortIdentifier_e port, uint8_t cmd, uint8_t *data, int d
         if (!mspPort->port
 #ifndef USE_MSP_PUSH_OVER_VCP
             || mspPort->port->identifier == SERIAL_PORT_USB_VCP
+#endif
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+            || fireflySerialOwnsPort(mspPort->port)
 #endif
             || (port != SERIAL_PORT_ALL && mspPort->port->identifier != port)
             || mspPort->portState == PORT_CLI_CMD || mspPort->portState == PORT_CLI_ACTIVE) {

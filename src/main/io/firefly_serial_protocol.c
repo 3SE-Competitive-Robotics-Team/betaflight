@@ -9,6 +9,7 @@
 #include "common/maths.h"
 #include "common/streambuf.h"
 #include "fc/rc_controls.h"
+#include "drivers/serial_usb_vcp.h"
 #include "io/firefly_serial_protocol.h"
 #include "io/serial.h"
 #include "sensors/acceleration.h"
@@ -16,22 +17,38 @@
 
 #define CONTROL_FRAME_SIZE 12
 #define CONTROL_TIMEOUT_US 100000U
+#define SESSION_TIMEOUT_US 1000000U
+#define HEARTBEAT_FRAME_SIZE 4
 #define IMU_FRAME_SIZE 20
 
 static serialPort_t *port;
+static uint32_t connection;
+static timeUs_t lastFrameUs;
+static timeUs_t lastPollUs;
+static timeUs_t lastByteUs;
 static uint8_t controlFrame[CONTROL_FRAME_SIZE];
 static unsigned buffered;
 static uint16_t control[PRIMARY_CHANNEL_COUNT];
 static timeUs_t lastCommandUs;
 static bool haveCommand;
 
-void fireflySerialInit(void)
+void fireflySerialStart(serialPort_t *usb, uint32_t usbConnection, timeUs_t now)
 {
-    const serialPortConfig_t *cfg = serialFindPortConfiguration(SERIAL_PORT_USART1);
-    // Factory settings leave UART1 unassigned. Respect any other assigned device.
-    if (cfg && (cfg->functionMask == FUNCTION_NONE || cfg->functionMask == FUNCTION_FIREFLY)) {
-        port = openSerialPort(cfg->identifier, FUNCTION_FIREFLY, NULL, NULL, 460800, MODE_RXTX, SERIAL_NOT_INVERTED);
-    }
+    port = usb;
+    connection = usbConnection;
+    lastFrameUs = lastPollUs = lastByteUs = now;
+    buffered = 0;
+    haveCommand = false;
+}
+
+bool fireflySerialOwnsPort(const serialPort_t *candidate)
+{
+    return port && port == candidate;
+}
+
+static bool sessionLive(timeUs_t now)
+{
+    return port && usbVcpConnectionId() == connection && (timeUs_t)(now - lastFrameUs) < SESSION_TIMEOUT_US;
 }
 
 static int16_t quantize(float value)
@@ -41,7 +58,7 @@ static int16_t quantize(float value)
 
 void fireflySerialSendImu(timeUs_t sampleTimeUs)
 {
-    if (!port || serialTxBytesFree(port) < IMU_FRAME_SIZE) {
+    if (!sessionLive(sampleTimeUs)) {
         return;
     }
 
@@ -57,7 +74,7 @@ void fireflySerialSendImu(timeUs_t sampleTimeUs)
         sbufWriteU16(&dst, quantize(gyro.gyroADCf[axis] * 10.0f));
     }
     crc16_ccitt_sbuf_append(&dst, frame);
-    serialWriteBuf(port, frame, sizeof(frame));
+    usbVcpTryWriteFrame(connection, frame, sizeof(frame));
 }
 
 static bool decodeControl(void)
@@ -70,49 +87,57 @@ static bool decodeControl(void)
             return false;
         }
     }
-    if (sbufReadU16(&src) != crc16_ccitt_update(0, controlFrame, CONTROL_FRAME_SIZE - 2)) {
-        return false;
-    }
     memcpy(control, next, sizeof(control));
     return true;
 }
 
 static void receiveByte(uint8_t byte, timeUs_t now)
 {
-    if (!buffered && byte != 'F') {
-        return;
-    }
-    if (buffered == 1 && byte != 'C') {
-        buffered = byte == 'F';
-        return;
-    }
     controlFrame[buffered++] = byte;
-    if (buffered < sizeof(controlFrame)) {
-        return;
-    }
-    if (decodeControl()) {
-        haveCommand = true;
-        lastCommandUs = now;
-        buffered = 0;
-        return;
-    }
-    // Retain an overlapping header after a truncated or corrupt frame.
-    for (unsigned i = 1; i < sizeof(controlFrame); i++) {
-        if (controlFrame[i] == 'F' && (i + 1 == sizeof(controlFrame) || controlFrame[i + 1] == 'C')) {
-            buffered -= i;
-            memmove(controlFrame, controlFrame + i, buffered);
-            return;
+    while (buffered) {
+        unsigned consumed = 1;
+        if (controlFrame[0] == 'F') {
+            if (buffered == 1) {
+                return;
+            }
+            const unsigned len = controlFrame[1] == 'H' ? HEARTBEAT_FRAME_SIZE :
+                controlFrame[1] == 'C' ? CONTROL_FRAME_SIZE : 0;
+            if (buffered < len) {
+                return;
+            }
+            if (len && crc16_ccitt_update(0, controlFrame, len - 2) ==
+                (controlFrame[len - 2] | (controlFrame[len - 1] << 8))) {
+                consumed = len;
+                if (len == HEARTBEAT_FRAME_SIZE) {
+                    lastFrameUs = now;
+                } else if (decodeControl()) {
+                    lastFrameUs = lastCommandUs = now;
+                    haveCommand = true;
+                }
+            }
         }
+        buffered -= consumed;
+        memmove(controlFrame, controlFrame + consumed, buffered);
     }
-    buffered = 0;
 }
 
-void fireflySerialReceive(timeUs_t now)
+bool fireflySerialProcess(serialPort_t *candidate, timeUs_t now)
 {
-    static timeUs_t lastPollUs;
-    static timeUs_t lastByteUs;
-    if (!port) {
-        return;
+    if (!fireflySerialOwnsPort(candidate)) {
+        return false;
+    }
+    if (!sessionLive(now)) {
+        // Drop pending raw bytes on timeout. A new enumeration belongs to MSP.
+        if (connection == usbVcpConnectionId()) {
+            unsigned waiting = serialRxBytesWaiting(port);
+            while (waiting--) {
+                serialRead(port);
+            }
+        }
+        port = NULL;
+        buffered = 0;
+        haveCommand = false;
+        return false;
     }
     const bool stalled = (timeUs_t)(now - lastPollUs) >= CONTROL_TIMEOUT_US;
     lastPollUs = now;
@@ -133,11 +158,12 @@ void fireflySerialReceive(timeUs_t now)
             receiveByte(byte, now);
         }
     }
+    return true;
 }
 
 void fireflySerialApplyControl(timeUs_t now, float channels[])
 {
-    if (haveCommand && (timeUs_t)(now - lastCommandUs) < CONTROL_TIMEOUT_US) {
+    if (haveCommand && sessionLive(now) && (timeUs_t)(now - lastCommandUs) < CONTROL_TIMEOUT_US) {
         for (unsigned i = 0; i < PRIMARY_CHANNEL_COUNT; i++) {
             channels[i] = control[i];
         }

@@ -269,12 +269,6 @@ void pgResetFn_serialConfig(serialConfig_t *serialConfig)
     }
 
     serialConfig->portConfigs[0].functionMask = FUNCTION_MSP;
-#ifdef USE_FIREFLY_SERIAL_PROTOCOL
-    serialPortConfig_t *firefly = findInPortConfigs_identifier(serialConfig->portConfigs, SERIAL_PORT_COUNT, SERIAL_PORT_USART1);
-    if (firefly) {
-        firefly->functionMask = FUNCTION_FIREFLY;
-    }
-#endif
 
 #ifdef MSP_UART
     serialPortConfig_t *uart2Config = serialFindPortConfigurationMutable(MSP_UART);

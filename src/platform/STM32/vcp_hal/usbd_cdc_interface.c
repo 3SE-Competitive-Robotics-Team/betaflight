@@ -92,6 +92,25 @@ volatile uint32_t UserTxBufPtrOut = 0; /* Increment this pointer or roll it back
 
 uint32_t rxAvailable = 0;
 uint8_t* rxBuffPtr = NULL;
+static uint32_t lastBuffsize;
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+static volatile uint32_t connectionId;
+
+uint32_t usbVcpConnectionId(void)
+{
+    return usbIsConfigured() ? connectionId : 0;
+}
+
+void usbVcpTryWriteFrame(uint32_t connection, const uint8_t *data, unsigned length)
+{
+    // Enqueue a complete frame on the same enumeration that accepted the handshake.
+    ATOMIC_BLOCK(NVIC_BUILD_PRIORITY(6, 0)) {
+        if (connection && connection == usbVcpConnectionId() && length <= CDC_Send_FreeBytes()) {
+            CDC_Send_DATA(data, length);
+        }
+    }
+}
+#endif
 
 /* TIM handler declaration */
 TIM_HandleTypeDef  TimHandle;
@@ -155,6 +174,13 @@ void TIMx_IRQHandler(void)
   */
 static int8_t CDC_Itf_Init(void)
 {
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+  // A newly enumerated host starts in MSP with empty CDC queues.
+  connectionId = (connectionId == UINT32_MAX) ? 1 : connectionId + 1;
+  rxAvailable = 0;
+  rxBuffPtr = NULL;
+  UserTxBufPtrIn = UserTxBufPtrOut = lastBuffsize = 0;
+#endif
   /*##-3- Configure the TIM Base generation  #################################*/
   TIM_Config();
 
@@ -290,11 +316,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 
     uint32_t buffsize;
 #endif
-    static uint32_t lastBuffsize = 0;
-
     USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef*)USBD_Device.pCDC_ClassData;
 
-    if (hcdc->TxState == 0) {
+    if (hcdc && hcdc->TxState == 0) {
         // endpoint has finished transmitting previous block
         if (lastBuffsize) {
             bool needZeroLengthPacket = lastBuffsize % 64 == 0;

@@ -23,12 +23,30 @@ remove the props. Check that `status` identifies both
 sensors as BMI270 and that roll, pitch and yaw in Setup follow the board. Verify
 the receiver, motor mapping and factory settings against the board's backup.
 
-## UART1
+## USB connection
 
-Connect TX1 to the companion RX, RX1 to the companion TX, and GND to GND. Use
-460800 baud, 8 data bits, one stop bit and no parity. The firmware opens UART1
-when it is unassigned or assigned the Firefly serial function (2097152).
-UART2 serves the VTX and UART3 serves the ELRS receiver.
+Connect the Matrix USB data port to a USB host port on the Orange Pi. The USB
+virtual serial port starts in Betaflight configuration mode at each boot and
+enumeration. Configurator and the companion use this port one at a time.
+
+With the flight controller disarmed, open the CDC device in raw binary mode.
+Send the native MSPv2 request `MSP2_FIREFLY_ENTER` (fork-local ID `0x3F01`,
+flags zero, empty payload). Wait for the complete ACK before sending Firefly
+frames. Keep any bytes following the ACK as the beginning of the IMU stream.
+
+| USB exchange | Bytes (hex) |
+|---|---|
+| Enter request | `24 58 3c 00 01 3f 00 00 ab` |
+| Enter ACK | `24 58 3e 00 01 3f 00 00 ab` |
+| Read-only heartbeat | `46 48 a6 6e` |
+
+While reading IMU alone, send a heartbeat every 250 ms. Each valid heartbeat
+or control frame renews the USB session for one second. Only a fresh control
+frame renews the 100 ms control timeout. On disconnect, reboot or session
+expiry the port resumes MSP. To switch back with the cable connected, stop
+the companion, wait just over one second, then connect Configurator.
+
+## Firefly frames
 
 Each direction has a two-byte ASCII header, a fixed-size payload and a two-byte
 CRC. All integers are little-endian. CRC-16/XMODEM covers the header and payload
@@ -39,6 +57,7 @@ failure, scan for the next header, including headers inside the rejected bytes.
 |---|---:|---|
 | Matrix → companion | 20 | `FI`, uint32 snapshot time in µs, three int16 acceleration values in milli-g, three int16 angular rates in 0.1°/s, uint16 CRC |
 | Companion → Matrix | 12 | `FC`, four uint16 RC values in µs (roll, pitch, yaw, throttle), uint16 CRC |
+| Companion → Matrix | 4 | `FH`, uint16 CRC |
 
 The IMU frame carries Betaflight's aligned, calibrated, filtered X/Y/Z values.
 The timestamp is the start time of the accelerometer update that read the
@@ -46,7 +65,7 @@ sample. The gyro fields are the latest filtered rates at this update. The
 BMI270 uses its own sampling clock. The host unwraps the 32-bit FC clock
 (about 71.6 minutes) and establishes a new clock mapping after reboot.
 Streaming starts after sensor calibration. Each successful accelerometer update
-can emit a frame. A full UART TX buffer drops that snapshot.
+can emit a frame. A full USB TX buffer drops that snapshot.
 
 For example, the following command encodes 1234, 1500, 1777 and 1000 µs:
 

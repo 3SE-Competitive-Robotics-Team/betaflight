@@ -90,7 +90,6 @@
 #include "fc/dispatch.h"
 #include "fc/gps_lap_timer.h"
 #include "fc/init.h"
-#include "io/firefly_serial_protocol.h"
 #include "fc/rc_controls.h"
 #include "fc/runtime_config.h"
 #include "fc/stats.h"
@@ -919,9 +918,6 @@ void initPhase3(void)
     // Initialize MSP
     mspInit();
     mspSerialInit();
-#ifdef USE_FIREFLY_SERIAL_PROTOCOL
-    fireflySerialInit();
-#endif
 
 /*
  * CMS, display devices and OSD
