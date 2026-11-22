@@ -38,6 +38,7 @@
 #include "sensors/gyro.h"
 
 #include "acceleration.h"
+#include "io/firefly_serial_protocol.h"
 
 FAST_DATA_ZERO_INIT acc_t acc;                       // acc access functions
 #ifdef USE_CRSF_ACCGYRO_TELEMETRY
@@ -134,6 +135,11 @@ void accUpdate(timeUs_t currentTimeUs)
     calibrateAccelerometer();
     applyAccelerationTrims(accelerationRuntime.accelerationTrims);
     postProcessAccelerometer();
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+    if (gyroIsCalibrationComplete() && accIsCalibrationComplete()) {
+        fireflySerialSendImu(currentTimeUs);
+    }
+#endif
 
 #ifdef USE_CRSF_ACCGYRO_TELEMETRY
     // Skip accumulation if reset is in progress (resetSeq odd) to avoid corruption.

@@ -131,6 +131,7 @@ COMMON_SRC = \
             fc/stats.c \
             io/beeper.c \
             io/piniobox.c \
+            io/firefly_serial_protocol.c \
             io/serial.c \
             io/serial_resource.c \
             io/smartaudio_protocol.c \
