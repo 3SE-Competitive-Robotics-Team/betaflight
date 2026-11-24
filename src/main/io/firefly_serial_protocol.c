@@ -8,6 +8,14 @@
 #include "common/crc.h"
 #include "common/maths.h"
 #include "common/streambuf.h"
+#include "drivers/motor.h"
+#include "fc/runtime_config.h"
+#include "flight/failsafe.h"
+#include "flight/imu.h"
+#include "flight/mixer.h"
+#include "rx/rx.h"
+#include "sensors/adcinternal.h"
+#include "sensors/battery.h"
 #include "fc/rc_controls.h"
 #include "drivers/serial_usb_vcp.h"
 #include "io/firefly_serial_protocol.h"
@@ -20,6 +28,8 @@
 #define SESSION_TIMEOUT_US 1000000U
 #define HEARTBEAT_FRAME_SIZE 4
 #define IMU_FRAME_SIZE 20
+#define STATUS_FRAME_SIZE 68
+#define STATUS_PERIOD_US 100000U
 
 static serialPort_t *port;
 static uint32_t connection;
@@ -31,6 +41,44 @@ static unsigned buffered;
 static uint16_t control[PRIMARY_CHANNEL_COUNT];
 static timeUs_t lastCommandUs;
 static bool haveCommand;
+static bool companionApplied;
+static timeUs_t statusSlotUs;
+static uint32_t statusSequence;
+static uint32_t disarmUs, failsafeUs;
+static uint8_t disarmReason, entryPhase;
+static bool disarmSeen;
+static uint16_t minVoltage;
+static int16_t peakCurrent;
+static bool haveVoltage, haveCurrent;
+
+void fireflySerialObserveVoltage(uint16_t centivolts)
+{
+    if (!haveVoltage || centivolts < minVoltage) {
+        minVoltage = centivolts;
+    }
+    haveVoltage = true;
+}
+
+void fireflySerialObserveCurrent(int32_t centiamps)
+{
+    if (!haveCurrent || centiamps > peakCurrent) {
+        peakCurrent = constrain(centiamps, INT16_MIN, INT16_MAX);
+    }
+    haveCurrent = true;
+}
+
+void fireflySerialRecordDisarm(timeUs_t now, uint8_t reason)
+{
+    disarmUs = now;
+    disarmReason = reason;
+    disarmSeen = true;
+}
+
+void fireflySerialRecordFailsafe(timeUs_t now, uint8_t phase)
+{
+    failsafeUs = now;
+    entryPhase = phase;
+}
 
 void fireflySerialStart(serialPort_t *usb, uint32_t usbConnection, timeUs_t now)
 {
@@ -39,6 +87,10 @@ void fireflySerialStart(serialPort_t *usb, uint32_t usbConnection, timeUs_t now)
     lastFrameUs = lastPollUs = lastByteUs = now;
     buffered = 0;
     haveCommand = false;
+    companionApplied = false;
+    statusSlotUs = now;
+    statusSequence = 0;
+    haveVoltage = haveCurrent = false;
 }
 
 bool fireflySerialOwnsPort(const serialPort_t *candidate)
@@ -75,6 +127,63 @@ void fireflySerialSendImu(timeUs_t sampleTimeUs)
     }
     crc16_ccitt_sbuf_append(&dst, frame);
     usbVcpTryWriteFrame(connection, frame, sizeof(frame));
+}
+
+static void trySendStatus(timeUs_t now)
+{
+    const unsigned slots = (timeUs_t)(now - statusSlotUs) / STATUS_PERIOD_US;
+    if (!slots) {
+        return;
+    }
+    statusSlotUs += slots * STATUS_PERIOD_US;
+    statusSequence += slots;
+    // Shared CDC FIFO: keep room for the next burst of IMU samples.
+    if (serialTxBytesFree(port) < STATUS_FRAME_SIZE + 8 * IMU_FRAME_SIZE) {
+        return;
+    }
+    uint8_t frame[STATUS_FRAME_SIZE];
+    sbuf_t dst = { frame, frame + sizeof(frame) };
+    sbufWriteU8(&dst, 'F');
+    sbufWriteU8(&dst, 'T');
+    sbufWriteU32(&dst, now);
+    sbufWriteU32(&dst, statusSequence);
+    for (unsigned i = 0; i < XYZ_AXIS_COUNT; ++i) {
+        sbufWriteU16(&dst, attitude.raw[i]);
+    }
+    for (unsigned i = 0; i < PRIMARY_CHANNEL_COUNT; ++i) {
+        sbufWriteU16(&dst, quantize(rcData[i]));
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        sbufWriteU16(&dst, i < getMotorCount() ? motorConvertToExternal(motor[i]) : 0);
+    }
+    sbufWriteU16(&dst, flightModeFlags);
+    sbufWriteU16(&dst, (!!ARMING_FLAG(ARMED)) | (isRxReceivingSignal() << 1) | (companionApplied << 2));
+    sbufWriteU32(&dst, getArmingDisableFlags());
+    sbufWriteU8(&dst, failsafePhase());
+    sbufWriteU8(&dst, disarmReason);
+    sbufWriteU32(&dst, disarmUs);
+    sbufWriteU32(&dst, failsafeUs);
+    sbufWriteU8(&dst, entryPhase);
+    sbufWriteU8(&dst, getBatteryState());
+    sbufWriteU8(&dst, getBatteryCellCount());
+    const bool currentAvailable = isAmperageConfigured() && getBatteryCellCount() > 0;
+    uint8_t valid = isBatteryVoltageConfigured() | (currentAvailable << 1) | (disarmSeen << 3)
+        | (haveVoltage << 4) | (haveCurrent << 5);
+    int16_t temp = 0;
+#ifdef USE_ADC_INTERNAL
+    temp = getCoreTemperatureCelsius();
+    valid |= 4;
+#endif
+    sbufWriteU8(&dst, valid);
+    sbufWriteU16(&dst, getBatteryVoltageLatest());
+    sbufWriteU16(&dst, constrain(getAmperageLatest(), INT16_MIN, INT16_MAX));
+    sbufWriteU16(&dst, constrain(getMAhDrawn(), 0, UINT16_MAX));
+    sbufWriteU16(&dst, temp);
+    sbufWriteU16(&dst, minVoltage);
+    sbufWriteU16(&dst, peakCurrent);
+    crc16_ccitt_sbuf_append(&dst, frame);
+    usbVcpTryWriteFrame(connection, frame, sizeof(frame));
+    haveVoltage = haveCurrent = false;
 }
 
 static bool decodeControl(void)
@@ -158,12 +267,14 @@ bool fireflySerialProcess(serialPort_t *candidate, timeUs_t now)
             receiveByte(byte, now);
         }
     }
+    trySendStatus(now);
     return true;
 }
 
-void fireflySerialApplyControl(timeUs_t now, float channels[])
+void fireflySerialApplyControl(timeUs_t now, float channels[], bool authorized)
 {
-    if (haveCommand && sessionLive(now) && (timeUs_t)(now - lastCommandUs) < CONTROL_TIMEOUT_US) {
+    companionApplied = authorized && haveCommand && sessionLive(now) && (timeUs_t)(now - lastCommandUs) < CONTROL_TIMEOUT_US;
+    if (companionApplied) {
         for (unsigned i = 0; i < PRIMARY_CHANNEL_COUNT; i++) {
             channels[i] = control[i];
         }

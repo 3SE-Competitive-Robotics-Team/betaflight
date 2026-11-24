@@ -25,6 +25,7 @@
 #include <math.h>
 
 #include "platform.h"
+#include "io/firefly_serial_protocol.h"
 
 #include "build/debug.h"
 
@@ -164,6 +165,9 @@ void batteryUpdateVoltage(timeUs_t currentTimeUs)
         case VOLTAGE_METER_ADC:
             voltageMeterADCRefresh();
             voltageMeterADCRead(VOLTAGE_SENSOR_ADC_VBAT, &voltageMeter);
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+            fireflySerialObserveVoltage(voltageMeter.unfiltered);
+#endif
             break;
 
         default:
@@ -523,6 +527,9 @@ void batteryUpdateCurrentMeter(timeUs_t currentTimeUs)
         case CURRENT_METER_ADC:
             currentMeterADCRefresh(lastUpdateAt);
             currentMeterADCRead(&currentMeter);
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+            fireflySerialObserveCurrent(currentMeter.amperageLatest);
+#endif
             break;
 
         case CURRENT_METER_VIRTUAL: {

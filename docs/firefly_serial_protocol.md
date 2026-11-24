@@ -56,6 +56,7 @@ failure, scan for the next header, including headers inside the rejected bytes.
 | Direction | Bytes | Fields in transmission order |
 |---|---:|---|
 | Matrix → companion | 20 | `FI`, uint32 snapshot time in µs, three int16 acceleration values in milli-g, three int16 angular rates in 0.1°/s, uint16 CRC |
+| Matrix → companion | 68 | `FT`, flight snapshot (below), uint16 CRC |
 | Companion → Matrix | 12 | `FC`, four uint16 RC values in µs (roll, pitch, yaw, throttle), uint16 CRC |
 | Companion → Matrix | 4 | `FH`, uint16 CRC |
 
@@ -72,6 +73,36 @@ For example, the following command encodes 1234, 1500, 1777 and 1000 µs:
 ```text
 46 43 d2 04 dc 05 f1 06 e8 03 9c 75
 ```
+
+## Flight snapshots
+
+The low-priority serial task drains control input first. Every 100 ms it can send one
+`FT` frame using cached values. It skips missed slots and leaves 160 TX bytes for
+eight IMU frames. Slot numbers start at one per USB session and advance over drops.
+All offsets below include the two header bytes. The capture clock is shared with `FI`.
+
+| Offset | Little-endian fields |
+|---:|---|
+| 2 | u32 capture time (µs), u32 slot |
+| 10 | 3 × i16 Betaflight roll, pitch, yaw (0.1°) |
+| 16 | 4 × u16 effective RX channels (µs, roll/pitch/yaw/throttle) |
+| 24 | 4 × u16 motor commands in MSP motor units, zero for absent motors |
+| 32 | u16 native flight mode mask, u16 status bits (0 armed, 1 RX signal, 2 companion applied in latest RX update) |
+| 36 | u32 arming-disable mask, u8 current failsafe phase, u8 latest disarm reason |
+| 42 | u32 latest disarm time (µs), u32 latest failsafe entry time (µs), u8 entry phase (zero before first entry) |
+| 51 | u8 battery state, u8 detected cell count, u8 availability mask |
+| 54 | u16 voltage (cV), i16 current (cA), u16 consumed charge (mAh), i16 MCU temperature (°C) |
+| 62 | u16 minimum ADC voltage (cV), i16 peak ADC current (cA), u16 CRC |
+
+Availability bits 0–5 mark a configured voltage meter, configured current meter with a
+detected battery, internal temperature support, a recorded disarm, a voltage sample in
+the window, and a current sample in the window. Extrema accumulate at native ADC meter
+updates from session start or the previous transmitted snapshot. USB congestion extends
+the window. MCU temperature updates at 1 Hz. Event latches retain the latest occurrence
+of each type since boot, including events between snapshots. Event clocks wrap at 2³² µs.
+Mode and arming masks follow [runtime_config.h](../src/main/fc/runtime_config.h),
+failsafe phases follow [failsafe.h](../src/main/flight/failsafe.h), and disarm codes follow
+[core.h](../src/main/fc/core.h).
 
 ## Control authority
 

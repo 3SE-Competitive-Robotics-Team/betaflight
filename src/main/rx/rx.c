@@ -853,11 +853,10 @@ bool calculateRxChannelsAndUpdateFailsafe(timeUs_t currentTimeUs)
     readRxChannelsApplyRanges();            // returns rcRaw
     detectAndApplySignalLossBehaviour();    // returns rcData
 #ifdef USE_FIREFLY_SERIAL_PROTOCOL
-    if (rxRuntimeState.rxProvider == RX_PROVIDER_SERIAL && rxRuntimeState.serialrxProvider == SERIALRX_CRSF
+    const bool authorized = rxRuntimeState.rxProvider == RX_PROVIDER_SERIAL && rxRuntimeState.serialrxProvider == SERIALRX_CRSF
         && !rxConfig()->msp_override_channels_mask && rxFlightChannelsValid && !failsafeIsActive()
-        && ARMING_FLAG(ARMED) && !isUsingSticksForArming() && IS_RC_MODE_ACTIVE(BOXFIREFLYCONTROL)) {
-        fireflySerialApplyControl(currentTimeUs, rcData);
-    }
+        && ARMING_FLAG(ARMED) && !isUsingSticksForArming() && IS_RC_MODE_ACTIVE(BOXFIREFLYCONTROL);
+    fireflySerialApplyControl(currentTimeUs, rcData, authorized);
 #endif
 
     rcSampleIndex++;

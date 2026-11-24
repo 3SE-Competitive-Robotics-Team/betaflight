@@ -56,6 +56,7 @@
 #include "fc/rc.h"
 #include "fc/rc_adjustments.h"
 #include "fc/rc_controls.h"
+#include "io/firefly_serial_protocol.h"
 #include "fc/runtime_config.h"
 #include "fc/stats.h"
 
@@ -503,6 +504,9 @@ void disarm(flightLogDisarmReason_e reason)
         }
         DISABLE_ARMING_FLAG(ARMED); // disarm now
         lastDisarmTimeUs = micros();
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+        fireflySerialRecordDisarm(lastDisarmTimeUs, reason);
+#endif
 
 #ifdef USE_OSD
         if (IS_RC_MODE_ACTIVE(BOXCRASHFLIP) || isLaunchControlActive()) {

@@ -43,6 +43,7 @@
 #include "flight/failsafe.h"
 
 #include "io/beeper.h"
+#include "io/firefly_serial_protocol.h"
 
 #include "msp/msp_serial.h"
 
@@ -259,6 +260,9 @@ FAST_CODE_NOINLINE void failsafeUpdateState(void)
 
     do {
         reprocessState = false;
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+        const failsafePhase_e previous = failsafeState.phase;
+#endif
 
         switch (failsafeState.phase) {
             case FAILSAFE_IDLE:
@@ -430,6 +434,11 @@ FAST_CODE_NOINLINE void failsafeUpdateState(void)
 
         DEBUG_SET(DEBUG_FAILSAFE, 0, failsafeState.boxFailsafeSwitchWasOn);
         DEBUG_SET(DEBUG_FAILSAFE, 3, failsafeState.phase);
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+        if (previous == FAILSAFE_IDLE && failsafeState.phase != FAILSAFE_IDLE) {
+            fireflySerialRecordFailsafe(micros(), failsafeState.phase);
+        }
+#endif
 
     } while (reprocessState);
 

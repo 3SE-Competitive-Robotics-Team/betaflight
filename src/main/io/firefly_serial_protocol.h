@@ -12,5 +12,9 @@ void fireflySerialStart(struct serialPort_s *port, uint32_t usbConnection, timeU
 bool fireflySerialProcess(struct serialPort_s *port, timeUs_t now);
 bool fireflySerialOwnsPort(const struct serialPort_s *port);
 void fireflySerialSendImu(timeUs_t sampleTimeUs);
-void fireflySerialApplyControl(timeUs_t now, float channels[]);
+void fireflySerialApplyControl(timeUs_t now, float channels[], bool authorized);
+void fireflySerialRecordDisarm(timeUs_t now, uint8_t reason);
+void fireflySerialRecordFailsafe(timeUs_t now, uint8_t phase);
+void fireflySerialObserveVoltage(uint16_t centivolts);
+void fireflySerialObserveCurrent(int32_t centiamps);
 #endif
