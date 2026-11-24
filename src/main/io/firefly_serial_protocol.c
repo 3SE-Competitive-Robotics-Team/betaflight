@@ -29,7 +29,7 @@
 #define HEARTBEAT_FRAME_SIZE 4
 #define IMU_FRAME_SIZE 20
 #define STATUS_FRAME_SIZE 68
-#define STATUS_PERIOD_US 100000U
+#define STATUS_PERIOD_US 200000U
 
 static serialPort_t *port;
 static uint32_t connection;

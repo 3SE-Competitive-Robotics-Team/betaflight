@@ -76,7 +76,7 @@ For example, the following command encodes 1234, 1500, 1777 and 1000 µs:
 
 ## Flight snapshots
 
-The low-priority serial task drains control input first. Every 100 ms it can send one
+The low-priority serial task drains control input first. Every 200 ms it can send one
 `FT` frame using cached values. It skips missed slots and leaves 160 TX bytes for
 eight IMU frames. Slot numbers start at one per USB session and advance over drops.
 All offsets below include the two header bytes. The capture clock is shared with `FI`.
