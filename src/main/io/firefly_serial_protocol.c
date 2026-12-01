@@ -28,6 +28,7 @@
 #define SESSION_TIMEOUT_US 1000000U
 #define HEARTBEAT_FRAME_SIZE 4
 #define IMU_FRAME_SIZE 20
+#define ATTITUDE_FRAME_SIZE 14
 #define STATUS_FRAME_SIZE 68
 #define STATUS_PERIOD_US 200000U
 
@@ -124,6 +125,29 @@ void fireflySerialSendImu(timeUs_t sampleTimeUs)
     }
     for (unsigned axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
         sbufWriteU16(&dst, quantize(gyro.gyroADCf[axis] * 10.0f));
+    }
+    crc16_ccitt_sbuf_append(&dst, frame);
+    usbVcpTryWriteFrame(connection, frame, sizeof(frame));
+}
+
+void fireflySerialSendAttitude(timeUs_t sampleTimeUs)
+{
+    if (!sessionLive(sampleTimeUs)) {
+        return;
+    }
+    // Keep the CDC FIFO headroom for the 800 Hz IMU burst; a skipped attitude
+    // update is preferable to delaying accelerometer/gyro samples.
+    if (serialTxBytesFree(port) < ATTITUDE_FRAME_SIZE + 8 * IMU_FRAME_SIZE) {
+        return;
+    }
+
+    uint8_t frame[ATTITUDE_FRAME_SIZE];
+    sbuf_t dst = { frame, frame + sizeof(frame) };
+    sbufWriteU8(&dst, 'F');
+    sbufWriteU8(&dst, 'A');
+    sbufWriteU32(&dst, sampleTimeUs);
+    for (unsigned axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
+        sbufWriteU16(&dst, (uint16_t)attitude.raw[axis]);
     }
     crc16_ccitt_sbuf_append(&dst, frame);
     usbVcpTryWriteFrame(connection, frame, sizeof(frame));

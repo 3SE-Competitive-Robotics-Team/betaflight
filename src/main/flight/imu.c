@@ -43,6 +43,7 @@
 #include "flight/pid.h"
 #include "fc/rc.h"
 
+#include "io/firefly_serial_protocol.h"
 #include "io/gps.h"
 
 #include "scheduler/scheduler.h"
@@ -756,6 +757,10 @@ void imuUpdateAttitude(timeUs_t currentTimeUs)
 #endif
         imuCalculateEstimatedAttitude(currentTimeUs);
         IMU_UNLOCK;
+
+#ifdef USE_FIREFLY_SERIAL_PROTOCOL
+        fireflySerialSendAttitude(currentTimeUs);
+#endif
 
         // Update the throttle correction for angle and supply it to the mixer
         int throttleAngleCorrection = 0;
